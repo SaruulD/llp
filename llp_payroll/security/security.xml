@@ -306,4 +306,26 @@
         <field name="groups" eval="[(4, ref('llp_payroll.group_payroll_accountant'))]" />
     </record>
 
+    <!-- ХН эрхийн тохиргоо (1125): Цалингийн нягтлан - зөвшөөрөгдсөн компани (з) -->
+    <record id="rule_benifit_request_assigned_company" model="ir.rule">
+        <field name="name">Тэтгэмжийн хүсэлт - зөвшөөрөгдсөн компани (з)</field>
+        <field name="model_id" ref="llp_hr_benifit.model_benifit_request" />
+        <field name="domain_force">['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]</field>
+        <field name="groups" eval="[(4, ref('llp_payroll.group_payroll_accountant'))]" />
+    </record>
+
+    <record id="rule_resign_request_assigned_company" model="ir.rule">
+        <field name="name">Ажлаас гарах хүсэлт - зөвшөөрөгдсөн компани (з)</field>
+        <field name="model_id" ref="llp_hr_offboarding.model_resign_request" />
+        <field name="domain_force">['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]</field>
+        <field name="groups" eval="[(4, ref('llp_payroll.group_payroll_accountant'))]" />
+    </record>
+
+    <record id="rule_employee_offboarding_assigned_company" model="ir.rule">
+        <field name="name">Тойрох хуудас - зөвшөөрөгдсөн компани (з)</field>
+        <field name="model_id" ref="llp_hr_offboarding.model_employee_offboarding" />
+        <field name="domain_force">['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]</field>
+        <field name="groups" eval="[(4, ref('llp_payroll.group_payroll_accountant'))]" />
+    </record>
+
 </odoo>

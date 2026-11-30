@@ -9,7 +9,7 @@
     'description': """
     Payroll
     """,
-    'depends': ['hr', 'base', 'mail' , 'llp_hr_timeplan', 'llp_hr', 'llp_regulation', 'llp_hr_insurance_type', 'hr_skills', 'llp_hr_contract'],
+    'depends': ['hr', 'base', 'mail' , 'llp_hr_timeplan', 'llp_hr', 'llp_regulation', 'llp_hr_insurance_type', 'hr_skills', 'llp_hr_contract', 'llp_hr_benifit', 'llp_hr_offboarding'],
     'data': [
         'security/security.xml',    
         'security/ir.model.access.csv',
@@ -33,6 +33,7 @@
         'report/llp_payroll_income_tax_import_views.xml',
         # 'report/llp_payroll_employee_report.xml',
         'views/menu_views.xml',
+        'views/hr_menu_access_views.xml',
     ],
     'installable': True,
     'application': True,
