@@ -84,9 +84,10 @@
                 <t
                     t-raw="object._get_employee_report_html(object.env.context.get('employee_values', []))" />
 
+                <p>Хүндэтгэсэн,<br />Цалингийн баг</p>
             </div>
         </field>
-        <field name="auto_delete" eval="False" />
+        <field name="auto_delete" eval="True" />
         <field name="lang">{{ object.company_id.partner_id.lang }}</field>
     </record>
 

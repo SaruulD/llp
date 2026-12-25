@@ -23,6 +23,10 @@ class LLPPayrollRule(models.Model):
 	python_code = fields.Text(string="Python code" ,tracking=True)
 	percent = fields.Float(string="Percent" ,tracking=True)
 	regular_number = fields.Float(string="Regular number" ,tracking=True)
+	prev_month_count = fields.Integer(
+		string="Өмнөх сарын тоо", default=1, tracking=True,
+		help="Өмнөх хэдэн сарын цалин бодолтоос мэдээлэл авах. Томьёонд month_count нэрээр ашиглана.\n"
+			 "Жишээ: sum(prev_salary('КОД', n) for n in range(1, month_count + 1))")
 	active = fields.Boolean(string="Active",default=True)
 	show_in_payroll = fields.Boolean(string="Show in payroll",default=True)
 	show_in_report = fields.Boolean(string="Show in report",default=True)
@@ -101,6 +105,13 @@ class LLPPayrollRule(models.Model):
 					'(%(name)s). Кодыг өөрчилнө үү.',
 					company=rec.company_id.display_name or _('Компанигүй'),
 					code=rec.code, name=duplicate.name or duplicate.display_name))
+
+	@api.constrains('prev_month_count')
+	def _check_prev_month_count(self):
+		for rec in self:
+			if rec.prev_month_count < 1:
+				raise UserError(_("Өмнөх сарын тоо 1 буюу түүнээс их байна."))
+
 	def _get_object_type_base_map(self):
 			"""object_type-ийн утга бүрийг action_computebyQUERY() доторх аль
 			үндсэн ангилалд (contract/vacation/debt/attendance/kpi/employee)
@@ -195,7 +206,7 @@ if object:
 		history_model = self.env['llp.payroll.rule.history']
 		fields_to_watch = [
 			'name', 'code', 'description', 'rule_type', 'python_code',
-			'percent', 'regular_number', 'decimal_point', 'transaction_type',
+			'percent', 'regular_number', 'prev_month_count', 'decimal_point', 'transaction_type',
 			'object_type', 'is_vacation_salary', 'is_vacation_time', 'is_show_sum'
 		]
 		today = fields.Date.context_today(self)

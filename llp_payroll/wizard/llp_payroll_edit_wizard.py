@@ -246,6 +246,11 @@ class LLPPayrollEditWizard(models.TransientModel):
 
                 updates += 1
 
+        if updates:
+            payroll = self.payroll_id._lock_and_guard()
+            if payroll:
+                payroll.action_computebyQUERY()
+
         message = _("%s мөр амжилттай импортлогдлоо.") % updates
         if skipped:
             message += "\n\n" + _("Алгассан мөрүүд (%s):") % len(skipped) + "\n" + "\n".join(skipped[:20])

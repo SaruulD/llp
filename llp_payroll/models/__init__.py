@@ -9,3 +9,4 @@ from . import llp_payroll_report_config
 from . import llp_payroll_employee_public
 from . import llp_payroll_workflow
 from . import ir_ui_menu
+from . import llp_payroll_my_salary

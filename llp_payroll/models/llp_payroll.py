@@ -3,33 +3,12 @@
 from odoo import api, fields, models, _ # type: ignore
 from odoo.exceptions import UserError # type: ignore
 import logging
-import re
 _logger = logging.getLogger(__name__)
-from operator import itemgetter
-from odoo.tools.safe_eval import safe_eval # type: ignore
 import base64
+from dateutil.relativedelta import relativedelta
 from markupsafe import Markup 
 
-
-class _SummedRecordset:
-    """Дүрмийн python_code дотор ганц мөр мэт (object.field) хандахад,
-    доор нь олон мөр (жишээ нь өдөр тутмын time.planing.lines) байвал
-    тоон талбаруудыг нийлбэрээр нь буцаана; бусад бүх хандалт (метод
-    дуудлага, ганц мөрийн үед талбарт хандах гэх мэт) шууд recordset
-    рүү дамжина."""
-
-    def __init__(self, records):
-        self._records = records
-
-    def __getattr__(self, name):
-        if len(self._records) > 1:
-            field = self._records._fields.get(name)
-            if field and field.type in ('integer', 'float', 'monetary'):
-                return sum(self._records.mapped(name))
-        return getattr(self._records, name)
-
-    def __bool__(self):
-        return bool(self._records)
+from .llp_payroll_engine import PayrollEngine
 
 
 class LLPPayroll(models.Model):
@@ -588,168 +567,18 @@ class LLPPayroll(models.Model):
             employee_ids = self.env['hr.employee'].with_context(active_test=False).search(emp_domain)
             pay.line_ids.unlink()
  
-            lines = []
-            number = 1
-            additional_lines = []
-            for employee in employee_ids:
-                    rules = []
-                    additional_lines = []
-                    if pay.struct_id.struct_type == 'salary_late':
-                        emp_contracts = contracts.filtered(
-                            lambda c: c.employee_id.id == employee.id
-                        ).sorted('date_start')
-                        for contract in emp_contracts:
-                            if contract.state =='close':
-                                contract_vals = {'contract_id': contract.id}
-                                end_bound = contract.date_end or pay.end_date
-                                contract_dep = contract.department_id.id
-                                balance_lines = self.env['time.balance.line'].search([
-                                    ('employee_id', '=', employee.id),
-                                    ('date_from', '>=', pay.start_date),
-                                    ('date_to', '<=', pay.end_date),
-                                    ('department_id', '=', contract_dep),
-                                    ('type', '=', 'final'),
-                                    ('state','=','accountant'),
-                                ])
-                                contract_vals['balance_lines'] = [(6, 0, balance_lines.ids)]
-                                planing_start = max(contract.date_start, pay.start_date)
-                                planing_end = min(end_bound, pay.end_date)
-                                self.env.cr.execute(
-                                    "select tpls.id from time_planing_lines tpls "
-                                    "inner join time_planing_line tpl ON tpl.id = tpls.parent_id "
-                                    "where tpls.employee_id = %s "
-                                    "and tpls.date >= %s and tpls.date <= %s",
-                                    (employee.id, planing_start, planing_end)
-                                )
-                                contract_vals['planing_lines'] = [(6, 0, [row[0] for row in self.env.cr.fetchall()])]
+            rules = pay._prepare_rule_value_vals()
+            additional_lines = pay._prepare_additional_lines(contracts, employee_ids)
+            lines = [
+                (0, 0, {
+                    'number': number,
+                    'rule_value_ids': [(0, 0, dict(vals)) for vals in rules],
+                    'employee_id': employee.id,
+                    'line_ids': additional_lines.get(employee.id, []),
+                })
+                for number, employee in enumerate(employee_ids, 1)
+            ]
 
-                                additional_lines.append((0, 0, contract_vals))
-
-                            else:
-                                contract_vals = {'contract_id': contract.id}
-                                contract_dep = contract.department_id.id
-                                balance_lines = self.env['time.balance.line'].search([
-                                    ('employee_id', '=', employee.id),
-                                    ('department_id', '=', contract_dep),
-                                    ('date_from', '>=', pay.start_date),
-                                    ('date_to', '<=', pay.end_date),
-                                    ('type', '=', 'final'),
-                                    ('state','=','accountant')
-                                ])
-                                contract_vals['balance_lines'] = [(6, 0, balance_lines.ids)]
-                                planing_start = max(contract.date_start, pay.start_date)
-                                planing_end = min(contract.date_end or pay.end_date, pay.end_date)
-                                self.env.cr.execute(
-                                    "select tpls.id from time_planing_lines tpls "
-                                    "inner join time_planing_line tpl ON tpl.id = tpls.parent_id "
-                                    "where tpls.employee_id = %s and tpl.state in ('done','lock') "
-                                    "and tpls.date >= %s and tpls.date <= %s",
-                                    (employee.id, planing_start, planing_end)
-                                )
-                                contract_vals['planing_lines'] = [(6, 0, [row[0] for row in self.env.cr.fetchall()])]
-                                additional_lines.append((0, 0, contract_vals))
-                    if self.struct_id.struct_type=='salary_advance':
-                        emp_contracts = contracts.filtered(
-                            lambda c: c.employee_id.id == employee.id
-                        ).sorted('date_start')
-                        print('emp_contracts',emp_contracts)
-                        for contract in emp_contracts:
-                            if contract.state =='close':
-                                contract_vals = {'contract_id': contract.id}
-                                end_bound = contract.date_end or pay.end_date
-                                contract_dep = contract.department_id.id
-                                balance_lines = self.env['time.balance.line'].search([
-                                    ('employee_id', '=', employee.id),
-                                    ('date_from', '>=', pay.start_date),
-                                    ('date_to', '<=', pay.end_date),
-                                    ('department_id', '=', contract_dep),
-                                    ('type', '=', 'advance'),
-                                    ('state','=','accountant'),
-                                ])
-                                contract_vals['balance_lines'] = [(6, 0, balance_lines.ids)]
-                                planing_start = max(contract.date_start, pay.start_date)
-                                planing_end = min(end_bound, pay.end_date)
-                                self.env.cr.execute(
-                                    "select tpls.id from time_planing_lines tpls "
-                                    "inner join time_planing_line tpl ON tpl.id = tpls.parent_id "
-                                    "where tpls.employee_id = %s "
-                                    "and tpls.date >= %s and tpls.date <= %s",
-                                    (employee.id, planing_start, planing_end)
-                                )
-                                contract_vals['planing_lines'] = [(6, 0, [row[0] for row in self.env.cr.fetchall()])]
-
-                                additional_lines.append((0, 0, contract_vals))
-
-                            else:
-                                contract_vals = {'contract_id': contract.id}
-                                contract_dep = contract.department_id.id
-                                balance_lines = self.env['time.balance.line'].search([
-                                    ('employee_id', '=', employee.id),
-                                    ('department_id', '=', contract_dep),
-                                    ('date_from', '>=', pay.start_date),
-                                    ('date_to', '<=', pay.end_date),
-                                    ('type', '=', 'advance'),
-                                    ('state','=','accountant')
-                                ])
-                                contract_vals['balance_lines'] = [(6, 0, balance_lines.ids)]
-                                planing_start = max(contract.date_start, pay.start_date)
-                                planing_end = min(contract.date_end or pay.end_date, pay.end_date)
-                                self.env.cr.execute(
-                                    "select tpls.id from time_planing_lines tpls "
-                                    "inner join time_planing_line tpl ON tpl.id = tpls.parent_id "
-                                    "where tpls.employee_id = %s and tpl.state in ('done','lock') "
-                                    "and tpls.date >= %s and tpls.date <= %s",
-                                    (employee.id, planing_start, planing_end)
-                                )
-                                contract_vals['planing_lines'] = [(6, 0, [row[0] for row in self.env.cr.fetchall()])]
-                                additional_lines.append((0, 0, contract_vals))
-                    for line in pay.struct_id.line_ids:
-                        is_edit = line.rule_id.ruleview_type == 'edit'
-                        python_code = line.rule_id.python_code or ''
-
-                        is_debt_rule = (
-                            line.rule_id.object_type == 'debt'
-                            and any(
-                                x in python_code
-                                for x in (
-                                    'object.sum_total',
-                                    'object.withholding_amount',
-                                    'object.sum_loan_amount',
-                                )
-                            )
-                        )
-
-                        is_vacation_rule = (
-                            line.rule_id.object_type == 'vacation'
-                            and any(
-                                x in python_code
-                                for x in (
-                                    'object.total_vacation_amount',
-                                )
-                            )
-                        )
-
-                        rules.append((0, 0, {
-                            'payroll_rule_id': line.rule_id.id,
-                            'show_in_payroll': line.rule_id.show_in_payroll,
-                            'decimal_point': line.rule_id.decimal_point,
-                            'rulefield_type': line.rule_id.rulefield_type,
-                            'sequence': line.sequence,
-                            'value': 0,
-                            'is_edit': is_edit,
-                            'is_debt_rule': is_debt_rule,
-                            'is_vacation_rule': is_vacation_rule,
-                        }))
-
-                    lines.append((0, 0, {
-                        'number': number,
-                        'rule_value_ids': rules,
-                        'employee_id': employee.id,
-                        'line_ids': additional_lines,
-                    }))
-
-                    number += 1
- 
             if lines:
                 pay.write({'line_ids': lines})
  
@@ -758,6 +587,75 @@ class LLPPayroll(models.Model):
         return {'type': 'ir.actions.client', 'tag': 'reload'}
 
     
+    def _prepare_rule_value_vals(self):
+        """Бүтцийн дүрэм бүрийн rule_value-ийн эхний утга (бүх ажилтанд ижил)."""
+        vals_list = []
+        for line in self.struct_id.line_ids:
+            rule = line.rule_id
+            python_code = rule.python_code or ''
+            vals_list.append({
+                'payroll_rule_id': rule.id,
+                'show_in_payroll': rule.show_in_payroll,
+                'decimal_point': rule.decimal_point,
+                'rulefield_type': rule.rulefield_type,
+                'sequence': line.sequence,
+                'value': 0,
+                'is_edit': rule.ruleview_type == 'edit',
+                'is_debt_rule': rule.object_type == 'debt' and any(
+                    name in python_code
+                    for name in ('object.sum_total', 'object.withholding_amount', 'object.sum_loan_amount')),
+                'is_vacation_rule': rule.object_type == 'vacation'
+                    and 'object.total_vacation_amount' in python_code,
+            })
+        return vals_list
+
+    def _prepare_additional_lines(self, contracts, employees):
+        """{employee_id: гэрээ тус бүрийн (0, 0, vals)}. Балансын болон төлөвлөлтийн
+        мөрүүдийг бүх ажилтанд нэг дор татаад гэрээ бүрд хуваарилна."""
+        balance_type = {'salary_late': 'final', 'salary_advance': 'advance'}.get(self.struct_id.struct_type)
+        if not balance_type or not employees:
+            return {}
+
+        balance_ids = {}
+        for balance in self.env['time.balance.line'].search([
+            ('employee_id', 'in', employees.ids),
+            ('date_from', '>=', self.start_date),
+            ('date_to', '<=', self.end_date),
+            ('type', '=', balance_type),
+            ('state', '=', 'accountant'),
+        ]):
+            balance_ids.setdefault((balance.employee_id.id, balance.department_id.id), []).append(balance.id)
+
+        planing = {}
+        self.env.cr.execute(
+            "select tpls.employee_id, tpls.date, tpl.state, tpls.id from time_planing_lines tpls "
+            "inner join time_planing_line tpl ON tpl.id = tpls.parent_id "
+            "where tpls.employee_id = ANY(%s) and tpls.date >= %s and tpls.date <= %s",
+            (employees.ids, self.start_date, self.end_date)
+        )
+        for employee_id, date, state, line_id in self.env.cr.fetchall():
+            planing.setdefault(employee_id, []).append((date, state, line_id))
+
+        additional_lines = {}
+        employee_ids = set(employees.ids)
+        for contract in contracts.sorted('date_start'):
+            employee_id = contract.employee_id.id
+            if employee_id not in employee_ids:
+                continue
+            date_from = max(contract.date_start, self.start_date)
+            date_to = min(contract.date_end or self.end_date, self.end_date)
+            # Хаагдсан гэрээнд төлөвлөлтийн төлөв шалгахгүй
+            any_state = contract.state == 'close'
+            additional_lines.setdefault(employee_id, []).append((0, 0, {
+                'contract_id': contract.id,
+                'balance_lines': [(6, 0, balance_ids.get((employee_id, contract.department_id.id), []))],
+                'planing_lines': [(6, 0, [
+                    line_id for date, state, line_id in planing.get(employee_id, [])
+                    if date_from <= date <= date_to and (any_state or state in ('done', 'lock'))
+                ])],
+            }))
+        return additional_lines
+
     def action_compute(self):
 
         self = self._lock_and_guard()
@@ -787,7 +685,7 @@ class LLPPayroll(models.Model):
             (self.id,)
         )
         query = "select C.id as rule_value_id,D.rule_type as rule_type, D.rulefield_type as rulefield_type, D.object_type as object_type, \
-                    G.id as employee , D.ruleview_type as ruleview_type, D.code as code, D.name as rule_name, D.regular_number as regular_number, B.id as line_id, D.python_code as python_code, F.exp_sequence as exp_sequence, C.is_edited as is_edited\
+                    G.id as employee , D.ruleview_type as ruleview_type, D.code as code, D.name as rule_name, D.regular_number as regular_number, D.id as rule_id, B.id as line_id, D.python_code as python_code, F.exp_sequence as exp_sequence, C.is_edited as is_edited\
                     from llp_payroll A inner join llp_payroll_line B ON A.id= B.payroll_id \
                         inner join llp_payroll_rule_value C on B.id=C.line_id \
                         inner join llp_payroll_rule D on D.id=C.payroll_rule_id \
@@ -795,7 +693,7 @@ class LLPPayroll(models.Model):
                         inner join llp_payroll_structure_line F ON F.struct_id= E.id and F.rule_id=D.id\
                         inner join hr_employee G ON G.id=B.employee_id \
                 where A.id=%s \
-                group by rule_value_id, rule_type, D.rulefield_type, object_type, employee, ruleview_type, code, D.name, B.id,\
+                group by rule_value_id, rule_type, D.rulefield_type, object_type, employee, ruleview_type, code, D.name, D.id, B.id,\
                     python_code, regular_number, exp_sequence, is_edited \
                 order by F.exp_sequence asc "%(self.id)
         self.env.cr.execute(query)
@@ -816,6 +714,7 @@ class LLPPayroll(models.Model):
                     }
                 formulas[group]['rules'][group1]['code'] = group1
                 formulas[group]['rules'][group1]['name'] = dic.get('rule_name') or ''
+                formulas[group]['rules'][group1]['rule_id'] = dic['rule_id']
                 formulas[group]['rules'][group1]['python_code'] = dic['python_code']
                 formulas[group]['rules'][group1]['regular_number'] = dic['regular_number']
                 formulas[group]['rules'][group1]['rule_type'] = dic['rule_type']
@@ -835,355 +734,7 @@ class LLPPayroll(models.Model):
         employee_errors = []
 
         if formulas:
-            object_type_base_map = self.env['llp.payroll.rule']._get_object_type_base_map()
-            for formula in sorted(formulas.values(), key=itemgetter('exp_sequence')):
-                for ruled in sorted(formula['rules'].values(), key=itemgetter('code')):
-                    for emp in sorted(ruled['employees'].values(), key=itemgetter('employee')):
-                        value = None
-                        rule = False
-                        if emp['rule_value_id']:
-                            rule = self.env['llp.payroll.rule.value'].browse(emp['rule_value_id'])
-
-                        if ruled['rule_type'] == 'code':
-                            try:
-                                with self.env.cr.savepoint():
-                                    value = 0
-                                    python_code = ruled['python_code']
-                                    object = {}
-                                    iteration_objects = None
-                                    line_ids = []
-                                    balance_lines = self.env['time.balance.line']
-                                    object_base_type = object_type_base_map.get(ruled['object_type'], ruled['object_type'])
-
-                                    if object_base_type == 'contract':
-                                        addtl_lines = self.env['llp.payroll.line'].browse(emp['line_id']).line_ids.filtered('contract_id')
-                                        needs_per_contract = (
-                                            ruled['rulefield_type'] == 'digit'
-                                            and (
-                                                bool(re.search(r'\bplaning_lines\b', python_code))
-                                                or bool(re.search(r'\bbalance_lines\b', python_code))
-                                            )
-                                        )
-
-                                        if needs_per_contract and addtl_lines:
-                                            iteration_objects = [
-                                                (l.contract_id, l.planing_lines, l.planing_lines.ids, l.balance_lines)
-                                                for l in addtl_lines
-                                            ]
-                                        else:
-                                            open_lines = addtl_lines.filtered(lambda l: l.contract_id.state == 'open')
-                                            if open_lines:
-                                                object = _SummedRecordset(open_lines.mapped('contract_id'))
-                                            else:
-                                                object = self.env['hr.contract'].search([
-                                                    ('employee_id', '=', emp['employee']),
-                                                    ('date_start', '<=', self.end_date),
-                                                    '|',
-                                                        ('date_end', '=', False),
-                                                        ('date_end', '>=', self.start_date),
-                                                ], limit=1)
-
-                                    elif object_base_type == 'vacation':
-                                        self.env.cr.execute(
-                                            "select B.id from llp_payroll_employee_vacation A "
-                                            "inner join llp_payroll_employee_vacation_line B ON A.id=B.vacation_id "
-                                            "where A.state = 'done' and B.employee_id = %s and A.month BETWEEN %s AND %s and A.struct_type=%s",
-                                            (emp['employee'], self.start_date, self.end_date, self.struct_id.struct_type)
-                                        )
-                                        fetch = self.env.cr.fetchone()
-                                        if fetch and fetch[0]:
-                                            object = self.env['llp.payroll.employee.vacation.line'].browse(fetch[0])
-
-                                    elif object_base_type == 'employee':
-                                        object = self.env['hr.employee'].browse(emp['employee'])
-
-                                    elif object_base_type == 'debt':
-                                        self.env.cr.execute(
-                                            "select A.id from llp_payroll_employee_debt_line A "
-                                            "inner join llp_payroll_employee_debt B ON A.debt_id=B.id "
-                                            "where B.month BETWEEN %s AND %s and A.employee_id=%s "
-                                            "and B.struct_type=%s and B.state in ('done')",
-                                            (self.start_date, self.end_date, emp['employee'], self.struct_id.struct_type)
-                                        )
-                                        fetch = self.env.cr.fetchone()
-                                        if fetch and fetch[0]:
-                                            object = self.env['llp.payroll.employee.debt.line'].sudo().browse(fetch[0])
-
-                                    elif object_base_type == 'attendance':
-                                        object = {}
-                                        if self.struct_id.struct_type=='salary_late':
-                                            self.env.cr.execute(
-                                                "select tpls.id from time_planing_lines tpls "
-                                                "inner join time_planing_line tpl ON tpl.id = tpls.parent_id "
-                                                "where tpls.employee_id = %s and tpl.state in ('done','lock') "
-                                                "and tpl.date_from <= %s and tpl.date_to >= %s",
-                                                (emp['employee'], self.end_date, self.start_date)
-                                            )
-                                            ids = [row[0] for row in self.env.cr.fetchall()]
-                                            line_ids = ids
-                                            # planing_lines-аас шууд бодохгүй, батлагдсан
-                                            # (state='accountant') time_balance-аас авна.
-                                            self.env.cr.execute(
-                                                "select tbl.id from time_balance tb "
-                                                "inner join time_balance_line tbl ON tb.id=tbl.balance_id "
-                                                "where tb.state = 'accountant' and tbl.employee_id = %s "
-                                                "and tb.date_from <= %s and tb.date_to >= %s",
-                                                (emp['employee'], self.start_date, self.end_date)
-                                            )
-                                            balance_line_ids = [row[0] for row in self.env.cr.fetchall()]
-                                            if not balance_line_ids:
-                                                # Бүтэн хугацааг хамарсан батлагдсан time_balance олдоогүй
-                                                # бол хугацаа давхацсан ямар ч батлагдсан time_balance-аас авна.
-                                                self.env.cr.execute(
-                                                    "select tbl.id from time_balance tb "
-                                                    "inner join time_balance_line tbl ON tb.id=tbl.balance_id "
-                                                    "where tb.state = 'accountant' and tbl.employee_id = %s "
-                                                    "and tb.date_from <= %s and tb.date_to >= %s",
-                                                    (emp['employee'], self.end_date, self.start_date)
-                                                )
-                                                balance_line_ids = [row[0] for row in self.env.cr.fetchall()]
-                                            if balance_line_ids:
-                                                balance_lines = self.env['time.balance.line'].browse(balance_line_ids)
-                                                object = _SummedRecordset(balance_lines)
-                                        if self.struct_id.struct_type=='salary_advance':
-                                            self.env.cr.execute(
-                                                "select tpls.id from time_planing_lines tpls "
-                                                "inner join time_planing_line tpl ON tpl.id = tpls.parent_id "
-                                                "where tpls.employee_id = %s and tpl.state in ('done','lock') "
-                                                "and tpl.date_from <= %s and tpl.date_to >= %s",
-                                                (emp['employee'], self.end_date, self.start_date)
-                                            )
-                                            ids = [row[0] for row in self.env.cr.fetchall()]
-                                            line_ids = ids
-                                            self.env.cr.execute(
-                                                "select tbl.id from time_balance tb "
-                                                "inner join time_balance_line tbl ON tb.id=tbl.balance_id "
-                                                "where tb.state = 'accountant' and tbl.employee_id = %s "
-                                                "and tb.type = 'advance' "
-                                                "and tb.date_from <= %s and tb.date_to >= %s",
-                                                (emp['employee'], self.end_date, self.start_date)
-                                            )
-                                            balance_line_ids = [row[0] for row in self.env.cr.fetchall()]
-                                            if balance_line_ids:
-                                                balance_lines = self.env['time.balance.line'].browse(balance_line_ids)
-                                                object = _SummedRecordset(balance_lines)
-
-                                    elif object_base_type == 'kpi':
-                                        object = {}
-                                    elif ruled['object_type'] == 'employee':
-                                        object = self.env['hr.employee'].browse(emp['employee'])
-
-                                    rule_codes = re.findall(r'\b[A-Za-z_][A-Za-z0-9_]*\b', str(python_code))
-                                    if rule_codes:
-                                        where = "where A.line_id = %s " % (emp['line_id'],)
-                                        if len(rule_codes) > 1:
-                                            where += " and B.code in %s" % (str(tuple(rule_codes)))
-                                        else:
-                                            where += " and B.code = '%s'" % (str(rule_codes[0]))
-
-                                        query = """
-                                            select A.value as value, A.char_value as char_value,
-                                                B.code as code, B.rulefield_type as rulefield_type
-                                            from llp_payroll_rule_value A
-                                            inner join llp_payroll_rule B ON A.payroll_rule_id = B.id
-                                        """ + where + " order by A.create_date desc, A.id desc"
-
-                                        self.env.cr.execute(query)
-                                        fetchedAll = self.env.cr.dictfetchall()
-
-                                        if fetchedAll:
-                                            # ★ Нэг код (жиш нь MIT) ижил ажилтны line дээр олон rule_value
-                                            #   мөртэй байж болно (structure дотор тэр rule олон удаа
-                                            #   ашиглагдсан тул). Ийм үед НИЙЛБЭРЛЭХГҮЙ, харин
-                                            #   payroll sheet (get_line_values) болон Import wizard-тай
-                                            #   ЯГ АДИЛ зарчмаар — хамгийн сүүлд үүссэн (create_date desc)
-                                            #   мөрийг л авна. ORDER BY-гийн ачаар fetchedAll аль хэдийн
-                                            #   create_date desc дарааллаар ирсэн тул, код тус бүрийн
-                                            #   ЭХНИЙ (= хамгийн сүүлийн) мөрийг л ашиглаад, дараагийн
-                                            #   давхардсан мөрүүдийг алгасна.
-                                            seen_codes = set()
-                                            for fetched in sorted(fetchedAll, key=lambda x: len(x['code']), reverse=True):
-                                                if fetched['code'] in seen_codes:
-                                                    continue
-                                                seen_codes.add(fetched['code'])
-
-                                                if fetched['rulefield_type'] == 'sign':
-                                                    python_code = python_code.replace(fetched['code'], repr(fetched['char_value'] or ''))
-                                                else:
-                                                    python_code = python_code.replace(fetched['code'], str(fetched['value'] if fetched['value'] is not None else 0))
-
-                                            rule_codes2 = re.findall(r'n\d+', str(python_code))
-                                            if rule_codes2:
-                                                for code in rule_codes2:
-                                                    python_code = python_code.replace(code, str(0))
-
-                                    if ruled['rulefield_type'] == 'from_previous_payroll':
-                                        try:
-                                            value = self.get_from_previous_payroll(emp['employee'], python_code, self.start_date, self.end_date)
-                                            if value is None:
-                                                value = 0
-                                        except Exception as e_prev:
-                                            _logger.info(
-                                                "Payroll: from_previous_payroll error (харуулахгүй) - rule: %s, employee: %s, error: %s",
-                                                ruled['code'], emp['employee'], e_prev
-                                            )
-                                            value = 0
-                                        if emp['is_edited'] == False:
-                                            self.env.cr.execute(
-                                                "update llp_payroll_rule_value set value=%s where id=%s",
-                                                (value, emp['rule_value_id'])
-                                            )
-
-                                    else:
-                                        if iteration_objects is not None:
-                                            value = 0
-                                            for contract_obj, planing_lines_rs, contract_line_ids, contract_balance_lines in iteration_objects:
-                                                local_dict = {
-                                                    'rule': rule,
-                                                    'object': contract_obj,
-                                                    'payroll': self,
-                                                    'planing_lines': planing_lines_rs,
-                                                    'payroll_start_date': self.start_date,
-                                                    'payroll_end_date': self.end_date,
-                                                    'line_ids': contract_line_ids,
-                                                    'balance_lines': contract_balance_lines,
-                                                }
-                                                safe_eval(python_code, local_dict, mode="exec", nocopy=True)
-                                                iter_value = local_dict.get('result')
-                                                if isinstance(iter_value, (tuple, list)):
-                                                    raise UserError(_(
-                                                        "The formula returned a tuple/list value: %r"
-                                                    ) % (iter_value,))
-                                                value += (iter_value or 0)
-                                        elif rule:
-                                            local_dict = {
-                                                'rule': rule,
-                                                'object': object,
-                                                'payroll': self,
-                                                'planing_lines': self.env['time.planing.lines'],
-                                                'payroll_start_date': self.start_date,
-                                                'payroll_end_date': self.end_date,
-                                                'line_ids': line_ids,
-                                                'balance_lines': balance_lines,
-                                            }
-                                            safe_eval(python_code, local_dict, mode="exec", nocopy=True)
-                                            value = local_dict.get('result')
-                                        else:
-                                            value = eval(python_code)
-
-                                        if isinstance(value, (tuple, list)):
-                                            raise UserError(_(
-                                                "The formula returned a tuple/list value: %r"
-                                            ) % (value,))
-
-                                        if ruled['rulefield_type'] == 'digit':
-                                            if not value:
-                                                value = 0
-                                            if emp['is_edited'] == False:
-                                                self.env.cr.execute(
-                                                    'update llp_payroll_rule_value set value = %s where id = %s',
-                                                    (value, emp['rule_value_id'])
-                                                )
-                                        elif ruled['rulefield_type'] == 'sign':
-                                            if emp['is_edited'] == False:
-                                                self.env.cr.execute(
-                                                    "update llp_payroll_rule_value set char_value = %s where id = %s",
-                                                    (value if value is not None else False, emp['rule_value_id'])
-                                                )
-                            except Exception as e:
-                                if isinstance(e, ZeroDivisionError):
-                                    _logger.info(
-                                        "Payroll: zero division (хэвийн, харуулахгүй) - rule: %s, employee: %s",
-                                        ruled['code'], emp['employee']
-                                    )
-
-                                elif object_type_base_map.get(ruled['object_type'], ruled['object_type']) in ('attendance' , 'vacation' , 'debt'):
-                                    _logger.info(
-                                        "Payroll: %s object error (хэвийн, харуулахгүй) - rule: %s, employee: %s, error: %s",
-                                        object_type_base_map.get(ruled['object_type'], ruled['object_type']),
-                                        ruled['code'], emp['employee'], e
-                                    )
-
-                                elif isinstance(e, (NameError, SyntaxError, TypeError, UserError)):
-                                    if ruled['code'] not in errors_by_rule:
-                                        errors_by_rule[ruled['code']] = {
-                                            'error': str(e),
-                                            'python_code': ruled['python_code'],
-                                            'name': ruled.get('name') or '',
-                                        }
-                                    _logger.error(
-                                        "Payroll compute error (rule)\n"
-                                        "  Дүрэм: %s\n"
-                                        "  Ажилтан: %s\n"
-                                        "  Алдаа: %s\n"
-                                        "  Томьёо: %s",
-                                        ruled['code'], emp['employee'], e, ruled['python_code']
-                                    )
-
-                                else:
-                                    try:
-                                        emp_rec = self.env['hr.employee'].browse(emp['employee'])
-                                        emp_name = emp_rec.name or ('ID %s' % emp['employee'])
-                                    except Exception:
-                                        emp_name = 'ID %s' % emp['employee']
-
-                                    employee_errors.append({
-                                        'rule': ruled['code'],
-                                        'rule_name': ruled.get('name') or '',
-                                        'employee': emp_name,
-                                        'error': str(e),
-                                        'python_code': ruled['python_code'],
-                                    })
-                                    _logger.error(
-                                        "Payroll compute error (employee)\n"
-                                        "  Дүрэм: %s\n"
-                                        "  Ажилтан: %s\n"
-                                        "  Алдаа: %s\n"
-                                        "  Томьёо: %s",
-                                        ruled['code'], emp_name, e, ruled['python_code']
-                                    )
-
-                                try:
-                                    with self.env.cr.savepoint():
-                                        if ruled['rulefield_type'] == 'digit':
-                                            if emp['is_edited'] == False:
-                                                self.env.cr.execute(
-                                                    'update llp_payroll_rule_value set value = %s where id = %s',
-                                                    (0, emp['rule_value_id'])
-                                                )
-                                        elif ruled['rulefield_type'] == 'sign':
-                                            if emp['is_edited'] == False:
-                                                self.env.cr.execute(
-                                                    "update llp_payroll_rule_value set char_value = %s where id = %s",
-                                                    (False, emp['rule_value_id'])
-                                                )
-                                except Exception as e2:
-                                    _logger.error(
-                                        "Fallback update ч бас алдаа гаргалаа - rule: %s, employee: %s, error: %s",
-                                        ruled['code'], emp['employee'], e2
-                                    )
-                        elif ruled['rule_type'] == 'regular':
-                            if emp['is_edited'] == False:
-                                try:
-                                    with self.env.cr.savepoint():
-                                        value = ruled['regular_number']
-                                        if value is None:
-                                            value = 0
-                                        self.env.cr.execute(
-                                            'update llp_payroll_rule_value set value = %s where id = %s',
-                                            (value, emp['rule_value_id'])
-                                        )
-                                except Exception as e:
-                                    if ruled['code'] not in errors_by_rule:
-                                        errors_by_rule[ruled['code']] = {
-                                            'error': str(e),
-                                            'python_code': '',
-                                            'name': ruled.get('name') or '',
-                                        }
-                                    _logger.error(
-                                        "Payroll regular-rule update error - rule: %s, employee: %s, error: %s",
-                                        ruled['code'], emp['employee'], e
-                                    )
+            errors_by_rule, employee_errors = PayrollEngine(self, formulas).run()
             self.env.cr.commit()
         if errors_by_rule or employee_errors:
             DUPLICATE_THRESHOLD = 3
@@ -1307,7 +858,43 @@ class LLPPayroll(models.Model):
         if fetch:
             value = fetch[0]
         return value
-    
+
+    def _get_prev_salary(self, employee_id, code, months=1):
+        """Томьёонд prev_salary('КОД', n) хэлбэрээр дуудагдана.
+
+        Энэ цалин бодолтын дуусах огнооноос `months` сарын өмнөх сард дууссан,
+        батлагдсан "Сарын сүүл" төрлийн цалин бодолтоос тухайн ажилтны `code`
+        кодтой дүрмийн утгыг буцаана. Олдохгүй бол 0. Нэг сард хэд хэдэн цалин
+        бодолт байвал хамгийн сүүлд үүссэнийг авна."""
+        self.ensure_one()
+        if not isinstance(months, int) or months < 1:
+            raise UserError(_("prev_salary: сарын тоо 1 буюу түүнээс их бүхэл тоо байна (%s).", months))
+        if not self.env['llp.payroll.rule'].sudo().with_context(active_test=False).search_count(
+                [('code', '=', code)], limit=1):
+            raise UserError(_("prev_salary: \"%s\" кодтой цалингийн дүрэм олдсонгүй.", code))
+
+        month_start = self.end_date.replace(day=1) - relativedelta(months=months)
+        self.env.cr.execute("""
+            SELECT value.value
+              FROM llp_payroll payroll
+              JOIN llp_payroll_structure struct ON struct.id = payroll.struct_id
+              JOIN llp_payroll_line line ON line.payroll_id = payroll.id
+              JOIN llp_payroll_rule_value value ON value.line_id = line.id
+              JOIN llp_payroll_rule rule ON rule.id = value.payroll_rule_id
+             WHERE struct.struct_type = 'salary_late'
+               AND payroll.state IN ('confirmed', 'done', 'closed')
+               AND payroll.company_id = %s
+               AND payroll.end_date >= %s
+               AND payroll.end_date < %s
+               AND line.employee_id = %s
+               AND rule.code = %s
+          ORDER BY payroll.create_date DESC, payroll.id DESC,
+                   value.create_date DESC, value.id DESC
+             LIMIT 1
+        """, (self.company_id.id, month_start, month_start + relativedelta(months=1),
+              employee_id, code))
+        row = self.env.cr.fetchone()
+        return float(row[0] or 0) if row else 0.0
 
     def create_history(self,state):
         history_obj = self.env['request.history']
@@ -1466,13 +1053,12 @@ class LLPPayrollLine(models.Model):
                 is_signs.update({line.employee_id.id:{}})
             
             for rule in line.rule_value_ids:
-                if [rule.payroll_rule_id.id,rule.payroll_rule_id.name] not in rules:
-                    rules.append([
-                        rule.payroll_rule_id.id, 
-                        rule.payroll_rule_id.name, 
-                        rule.payroll_rule_id.rulefield_type
-                    ])
-                    decimals.update({rule.payroll_rule_id.id: rule.payroll_rule_id.decimal_point})
+                rules.append([
+                    rule.payroll_rule_id.id, 
+                    rule.payroll_rule_id.name, 
+                    rule.payroll_rule_id.rulefield_type
+                ])
+                decimals.update({rule.payroll_rule_id.id: rule.payroll_rule_id.decimal_point})
                 if rule.payroll_rule_id.id not in employee_values[line.employee_id.id]:
                     
                     is_edits[line.employee_id.id].update({rule.payroll_rule_id.id:rule.is_edit})

@@ -13,6 +13,7 @@
     'data': [
         'security/security.xml',    
         'security/ir.model.access.csv',
+        'security/my_salary_security.xml',
         'data/mail_data_template.xml',
         'views/llp_payroll_rule_views.xml',
         'views/llp_payroll_structure_views.xml',
@@ -33,11 +34,11 @@
         'report/llp_payroll_income_tax_import_views.xml',
         # 'report/llp_payroll_employee_report.xml',
         'views/menu_views.xml',
-        'views/hr_menu_access_views.xml',
+        'views/llp_payroll_my_salary_views.xml',
     ],
     'installable': True,
     'application': True,
-    'version': '18.1.2',
+    'version': '18.1.3',
     'license': 'LGPL-3',
     'assets' : {
         'web.assets_backend': [
