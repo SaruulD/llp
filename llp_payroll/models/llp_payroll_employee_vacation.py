@@ -4,6 +4,7 @@ from odoo import api, fields, models, _ # type: ignore
 from odoo.exceptions import UserError # type: ignore
 from datetime import date, datetime, timedelta
 from dateutil.relativedelta import relativedelta # type: ignore
+from markupsafe import escape
 
 class HrEmployee(models.Model):
 	_inherit = 'hr.employee'
@@ -425,6 +426,147 @@ class LLPPayrollEmployeeVacation(models.Model):
 				employees.append(line.employee_id.id)
 			else:
 				raise UserError((u'%s ажилтан дээр 2 амралт бодох гэж байна.'%(line.employee_id.name)))
+
+
+	# ---------------- Ээлжийн амралт хэвлэх (PDF) ----------------
+	VACATION_PRINT_TEMPLATE_CODE = 'vacation_print'
+
+	def action_print_vacation(self):
+		"""Батлагдсан ээлжийн амралтын бодолтын БҮХ ажилтны ээлжийн амралтын
+		баримтыг pdf.template.generator-ийн 'vacation_print' кодтой (эсвэл нэртэй)
+		загвараар нэг PDF болгож хэвлэнэ. Ажилтан бүр тусдаа хуудсанд гарна.
+
+		Загварын HTML нь НЭГ ажилтны хуудсыг агуулна: ээлжийн амралтын бодолтын
+		талбаруудыг {field_name} (жишээ нь {company_id}, {month}), ажилтны мөрийн
+		утгуудыг {function_simple:vacation_print_*} хэлбэрээр авна. Мөр бүрээр
+		загварыг дахин боловсруулахдаа тухайн мөрийг context-оор дамжуулна."""
+		self.ensure_one()
+		if self.state != 'done':
+			raise UserError(_('Зөвхөн "Батлагдсан" төлөвтэй ээлжийн амралтыг хэвлэнэ.'))
+		if not self.line_ids:
+			raise UserError(_('Ээлжийн амралтын бодолтод ажилтан алга байна.'))
+		if 'pdf.template.generator' not in self.env:
+			raise UserError(_('PDF Template Generator модуль суугаагүй байна. Системийн админд хандана уу!'))
+		template = self.env['pdf.template.generator'].sudo().search([
+			('model_id.model', '=', self._name),
+			'|', ('code', '=', self.VACATION_PRINT_TEMPLATE_CODE), ('name', '=', self.VACATION_PRINT_TEMPLATE_CODE),
+		], limit=1)
+		if not template:
+			raise UserError(_('"%s" кодтой ээлжийн амралтын хэвлэх загвар (PDF Template Generator) '
+							  'тохируулагдаагүй байна. Системийн админд хандана уу!') % self.VACATION_PRINT_TEMPLATE_CODE)
+		lines = self.line_ids.sudo().sorted(lambda l: (l.employee_id.name or '').lower())
+		pages = []
+		for line in lines:
+			# template_text (Html талбар) нь Markup тул str болгоно: эс бөгөөс pdfkit CSS-ийн
+			# <style> tag-ийг урд нь залгахад Markup түүнийг escape хийж CSS текстээр хэвлэгдэнэ.
+			pages.append(str(template.with_context(vacation_print_line_id=line.id).get_template_data_html(self.id) or ''))
+		html = ''.join(
+			'<div style="page-break-after:always;">%s</div>' % page if i < len(pages) - 1 else '<div>%s</div>' % page
+			for i, page in enumerate(pages))
+		name = self.name if self.name and self.name != '/' else 'Ээлжийн амралт'
+		return template.print_template_html(html, file_name='%s.pdf' % name.replace('/', '-'))
+
+	def _vacation_print_record(self, ids):
+		# function_simple нь хоосон model дээр id-гаар дуудагдана
+		return self.sudo().browse(ids if isinstance(ids, (list, tuple)) else [ids]).exists()[:1]
+
+	def _vacation_print_line(self, ids):
+		"""Хэвлэж буй ажилтны мөр (action_print_vacation context-оор дамжуулна)."""
+		rec = self._vacation_print_record(ids)
+		line = self.env['llp.payroll.employee.vacation.line'].sudo().browse(
+			self.env.context.get('vacation_print_line_id') or []).exists()
+		return line if line and line.vacation_id == rec else self.env['llp.payroll.employee.vacation.line']
+
+	@staticmethod
+	def _vacation_print_amount(value):
+		return '{:,.2f}'.format(value or 0.0)
+
+	@staticmethod
+	def _vacation_print_number(value):
+		return '{:,.2f}'.format(value or 0.0).rstrip('0').rstrip('.')
+
+	def vacation_print_company_logo(self, ids):
+		"""{function_simple:vacation_print_company_logo} - бодолтын Компани талбарын компаний лого"""
+		rec = self._vacation_print_record(ids)
+		logo = rec.company_id.logo
+		if not logo:
+			return ''
+		logo = logo.decode() if isinstance(logo, bytes) else logo
+		return '<img src="data:image/png;base64,%s" style="max-height:70px;max-width:200px;"/>' % logo
+
+	def vacation_print_employee_lastname(self, ids):
+		"""{function_simple:vacation_print_employee_lastname} - ажилтны Овог"""
+		return escape(self._vacation_print_line(ids).employee_id.lastname or '')
+
+	def vacation_print_employee_firstname(self, ids):
+		"""{function_simple:vacation_print_employee_firstname} - ажилтны Нэр"""
+		employee = self._vacation_print_line(ids).employee_id
+		return escape(employee.firstname or employee.name or '')
+
+	def vacation_print_employee_register(self, ids):
+		"""{function_simple:vacation_print_employee_register} - ажилтны Регистр"""
+		return escape(self._vacation_print_line(ids).employee_id.identification_id or '')
+
+	def vacation_print_department(self, ids):
+		"""{function_simple:vacation_print_department} - мөрийн Алба нэгж"""
+		return escape(self._vacation_print_line(ids).department_id.name or '')
+
+	def vacation_print_month_table_html(self, ids):
+		"""{function_simple:vacation_print_month_table_html} - сарын мөрүүдийн хүснэгт бүтнээрээ:
+		№ | Сар | Цалин | Ажилласан хоног, сүүлд НИЙТ (Нийт цалин, Нийт ажилласан өдөр).
+		Мөрийн тоогоор доошоо давтаж зурна. Html editor <tbody> доторх текстийг
+		хүснэгтээс гадна гаргадаг тул толгой хэсэгтэй нь хамт энд үүсгэнэ."""
+		line = self._vacation_print_line(ids)
+		td = '<td style="border:1px solid #000;padding:3px 5px;%s">%s</td>'
+		th = '<th style="border:1px solid #000;padding:3px 5px;text-align:center;font-weight:bold;width:%s;">%s</th>'
+		center, right, bold = 'text-align:center;', 'text-align:right;', 'font-weight:bold;'
+		header = '<tr>%s</tr>' % ''.join([
+			th % ('12%', '№'), th % ('22%', 'Сар'), th % ('36%', 'Цалин'), th % ('30%', 'Ажилласан хоног')])
+		rows = []
+		for i, month_line in enumerate(line.month_line_ids.sorted(lambda m: (m.month, m.id)), 1):
+			month = '%s.%s' % (month_line.month.year, month_line.month.month) if month_line.month else ''
+			rows.append('<tr>%s</tr>' % ''.join([
+				td % (center, i),
+				td % (center, month),
+				td % (right, self._vacation_print_amount(month_line.salary)),
+				td % (right, self._vacation_print_number(month_line.worked_day)),
+			]))
+		rows.append('<tr>%s</tr>' % ''.join([
+			td % ('', '&nbsp;'),
+			td % (center + bold, 'НИЙТ'),
+			td % (right + bold, self._vacation_print_amount(line.total_salary)),
+			td % (right + bold, self._vacation_print_number(line.total_worked_day)),
+		]))
+		return ('<table style="width:100%%;border-collapse:collapse;font-size:12pt;'
+				'font-family:\'Times New Roman\', Times, \'Liberation Serif\', serif;">'
+				'<thead>%s</thead><tbody>%s</tbody></table>') % (header, ''.join(rows))
+
+	def vacation_print_total_salary(self, ids):
+		"""{function_simple:vacation_print_total_salary} - Нийт цалин"""
+		return self._vacation_print_amount(self._vacation_print_line(ids).total_salary)
+
+	def vacation_print_total_worked_day(self, ids):
+		"""{function_simple:vacation_print_total_worked_day} - Нийт ажилласан өдөр"""
+		return self._vacation_print_number(self._vacation_print_line(ids).total_worked_day)
+
+	def vacation_print_one_day_salary(self, ids):
+		"""{function_simple:vacation_print_one_day_salary} - Нэг өдрийн цалин"""
+		return self._vacation_print_amount(self._vacation_print_line(ids).one_day_salary)
+
+	def vacation_print_vacation_day(self, ids):
+		"""{function_simple:vacation_print_vacation_day} - Нийт амралтын хоног"""
+		return self._vacation_print_number(self._vacation_print_line(ids).total_vacation_day)
+
+	def vacation_print_vacation_amount(self, ids):
+		"""{function_simple:vacation_print_vacation_amount} - Нийт амралтын мөнгө (татварын өмнөх)"""
+		return self._vacation_print_amount(self._vacation_print_line(ids).total_vacation_amount)
+
+	def vacation_print_prepared_by(self, ids):
+		"""{function_simple:vacation_print_prepared_by} - бодолт үүсгэсэн хэрэглэгч (Н.Номин-Эрдэнэ)"""
+		rec = self._vacation_print_record(ids)
+		user = rec.create_uid
+		employee = user.employee_id or self.env['hr.employee'].sudo().search([('user_id', '=', user.id)], limit=1)
+		return escape(employee.employee_short_name or employee.name or user.name or '')
 
 
 class LLPPayrollEmployeeVacationLine(models.Model):

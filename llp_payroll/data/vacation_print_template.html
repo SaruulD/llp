@@ -1,0 +1,71 @@
+<div style="font-family:'Times New Roman', Times, 'Liberation Serif', serif;font-size:12pt;color:#000;">
+    <table style="font-family:'Times New Roman', Times, 'Liberation Serif', serif;width:100%;border-collapse:collapse;">
+        <tbody>
+            <tr>
+                <td style="width:60%;vertical-align:bottom;padding:0;">
+                    <p style="margin:0 0 4px 0;font-weight:bold;font-size:13pt;">{company_id}</p>
+                    <p style="margin:0;font-size:13pt;">Ээлжийн амралтын тооцооны хүснэгт</p>
+                </td>
+                <td style="width:40%;text-align:right;vertical-align:top;padding:0;">{function_simple:vacation_print_company_logo}</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <br>
+
+    <table style="font-family:'Times New Roman', Times, 'Liberation Serif', serif;width:70%;border-collapse:collapse;font-size:12pt;">
+        <tbody>
+            <tr>
+                <td style="width:35%;padding:3px 0;">Овог</td>
+                <td style="padding:3px 0;">{function_simple:vacation_print_employee_lastname}</td>
+            </tr>
+            <tr>
+                <td style="padding:3px 0;">Нэр</td>
+                <td style="padding:3px 0;font-weight:bold;">{function_simple:vacation_print_employee_firstname}</td>
+            </tr>
+            <tr>
+                <td style="padding:3px 0;">Регистр</td>
+                <td style="padding:3px 0;">{function_simple:vacation_print_employee_register}</td>
+            </tr>
+            <tr>
+                <td style="padding:3px 0;">Алба нэгж</td>
+                <td style="padding:3px 0;">{function_simple:vacation_print_department}</td>
+            </tr>
+            <tr>
+                <td style="padding:3px 0;">Огноо</td>
+                <td style="padding:3px 0;">{month}</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <br>
+
+    {function_simple:vacation_print_month_table_html}
+
+    <br>
+
+    <table style="font-family:'Times New Roman', Times, 'Liberation Serif', serif;width:100%;border-collapse:collapse;font-size:12pt;">
+        <tbody>
+            <tr>
+                <td style="width:45%;padding:3px 5px;">Нэг өдрийн цалин</td>
+                <td style="width:25%;padding:3px 5px;text-align:right;">{function_simple:vacation_print_one_day_salary}</td>
+                <td style="width:30%;"></td>
+            </tr>
+            <tr>
+                <td style="padding:3px 5px;">Амралтын хоног</td>
+                <td style="padding:3px 5px;text-align:right;">{function_simple:vacation_print_vacation_day}</td>
+                <td></td>
+            </tr>
+            <tr>
+                <td style="padding:3px 5px;font-weight:bold;">Амралтын цалин /татварын өмнөх/</td>
+                <td style="padding:3px 5px;text-align:right;font-weight:bold;">{function_simple:vacation_print_vacation_amount}</td>
+                <td></td>
+            </tr>
+        </tbody>
+    </table>
+
+    <br><br>
+
+    <p style="margin:0 0 14px 0;">Тооцоо бодсон: .................................................. {function_simple:vacation_print_prepared_by}</p>
+    <p style="margin:0;">Батласан: ..........................................................</p>
+</div>

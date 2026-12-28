@@ -76,6 +76,9 @@
                         type="object" class="btn-secondary"
                         groups="llp_payroll.group_payroll_accountant"
                         confirm="Батлагдсан ээлжийн амралтыг ноорог төлөвт оруулах уу?" />
+                    <button name="action_print_vacation" invisible="state != 'done'"
+                        string="Ээлжийн амралт хэвлэх" type="object" class="btn-secondary"
+                        icon="fa-print" />
                     <field name="state" widget="statusbar"
                         statusbar_visible="draft,pending,done,locked" />
                 </header>
